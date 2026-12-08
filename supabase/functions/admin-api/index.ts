@@ -11,10 +11,7 @@ const allowedOrigins = new Set([
   'http://localhost:4173',
   'http://127.0.0.1:4173',
 ])
-const ADMIN_EMAILS = new Set(['pranavmane205@gmail.com', 'queotexsupport@gmail.com'])
 const SUPPORT_EMAIL = 'nonmtgqueen.support@gmail.com'
-const isAuthorizedAdminEmail = (email: string | undefined) =>
-  Boolean(email && ADMIN_EMAILS.has(email.trim().toLowerCase()))
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -132,31 +129,15 @@ const handleRequest = async (request: Request) => {
     .maybeSingle()
   if (profileError || !callerProfile) return json({ error: 'Member profile was not found' }, 403)
 
-  if (action === 'bootstrap_admin') {
-    if (!isAuthorizedAdminEmail(caller.email)) return json({ error: 'This account is not eligible for administrator setup' }, 403)
-    const setupSecret = Deno.env.get('ADMIN_SETUP_SECRET')
-    if (!setupSecret) return json({ error: 'First-admin setup is not configured on the server' }, 503)
-    const suppliedSecret = typeof input.setupSecret === 'string' ? input.setupSecret : ''
-    if (callerProfile.role === 'admin') return json({ error: 'This account is already an administrator' }, 409)
-    if (suppliedSecret.length > 256) return json({ error: 'Provide the one-time setup code' }, 403)
-    const encoder = new TextEncoder()
-    const [expected, supplied] = await Promise.all([
-      crypto.subtle.digest('SHA-256', encoder.encode(setupSecret)),
-      crypto.subtle.digest('SHA-256', encoder.encode(suppliedSecret)),
-    ])
-    const expectedBytes = new Uint8Array(expected)
-    const suppliedBytes = new Uint8Array(supplied)
-    let matches = expectedBytes.length === suppliedBytes.length
-    for (let index = 0; index < expectedBytes.length; index += 1) {
-      matches = (expectedBytes[index] === suppliedBytes[index]) && matches
-    }
-    if (!matches) return json({ error: 'Invalid first-admin setup code' }, 403)
-    const { error: promoteError } = await service.rpc('bootstrap_first_admin', {
-      p_user_id: caller.id,
-    })
-    if (promoteError) return json({ error: promoteError.message }, /already configured|maximum number/i.test(promoteError.message) ? 409 : 500)
-    return json({ success: true })
+  const { data: adminStatus, error: adminStatusError } = await service.rpc(
+    'is_authorized_admin_user',
+    { p_user_id: caller.id },
+  )
+  if (adminStatusError) {
+    console.error('Could not verify administrator authorization:', adminStatusError.message)
+    return json({ error: 'Administrator authorization is unavailable' }, 503)
   }
+  const callerIsAdmin = adminStatus === true
 
   if (action === 'get_vip_invite') {
     const { data: membership, error: membershipError } = await service
@@ -212,7 +193,7 @@ const handleRequest = async (request: Request) => {
   }
 
   if (action === 'get_signed_screenshot') {
-    if (callerProfile.role !== 'admin' || !isAuthorizedAdminEmail(caller.email)) return json({ error: 'Administrator access required' }, 403)
+    if (!callerIsAdmin) return json({ error: 'Administrator access required' }, 403)
     if (typeof input.submissionId !== 'string') return json({ error: 'Submission ID is required' }, 400)
     const { data: submission, error } = await service
       .from('trader_submissions')
@@ -227,7 +208,7 @@ const handleRequest = async (request: Request) => {
     return json({ signedUrl: signed.signedUrl })
   }
 
-  if (callerProfile.role !== 'admin' || !isAuthorizedAdminEmail(caller.email)) return json({ error: 'Administrator access required' }, 403)
+  if (!callerIsAdmin) return json({ error: 'Administrator access required' }, 403)
 
   if (action === 'get_settings') {
     const { data, error } = await service
